@@ -369,6 +369,7 @@ export async function uploadModel(data: {
   name: string;
   modelType?: string;
   description?: string;
+  classes?: any[];
   confidence?: number;
 }): Promise<Model | null> {
   const body = new FormData();
@@ -376,14 +377,21 @@ export async function uploadModel(data: {
   body.append("name", data.name);
   body.append("model_type", data.modelType || "yolov8");
   if (data.description) body.append("description", data.description);
+  if (data.classes) body.append("classes", JSON.stringify(data.classes));
   body.append("confidence", String(data.confidence ?? 0.5));
 
-  const res = (await safeFetch(`${API_BASE}/vision/models/upload`, {
+  const res = await fetch(`${API_BASE}/vision/models/upload`, {
     method: "POST",
     body,
-  })) as ApiModel | null;
+  });
 
-  return res ? mapModel(res) : null;
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => null);
+    throw new Error(errorData?.detail || `Upload failed: ${res.status} ${res.statusText}`);
+  }
+
+  const result = (await res.json()) as ApiModel;
+  return mapModel(result);
 }
 
 export async function removeModel(modelId: string): Promise<boolean> {

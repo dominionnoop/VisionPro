@@ -12,13 +12,12 @@ from pathlib import Path
 from app.core.config import settings
 
 class StreamContext:
-    def __init__(self, camera_id: str, model_id: str, model_path: str, connection_string: str, confidence: float, iou: float, fps: int, device: str = "auto", **kwargs):
+    def __init__(self, camera_id: str, model_id: str, model_path: str, connection_string: str, confidence: float = 0.5, iou: float = 0.45, fps: int = 10, device: str = "auto", **kwargs):
         self.camera_id = camera_id
         self.model_id = model_id
         self.model_path = model_path
         self.connection_string = connection_string
         self.confidence = confidence
-        self.iou = iou
         self.iou = iou
         self.fps = fps
         self.device = device
@@ -28,11 +27,14 @@ class StreamContext:
         self.class_config = {}
         model_classes = kwargs.get('model_classes') or []
         for cls in model_classes:
-            self.class_config[cls.get('name')] = {
-                'visible': True,
-                'color': cls.get('color', '#00ff00'),
-                'isDefect': False
-            }
+            name = cls.get('name')
+            if name:
+                # Default to hidden; frontend will push visibility config
+                self.class_config[name.lower()] = {
+                    'visible': False,
+                    'color': cls.get('color', '#00ff00'),
+                    'isDefect': False
+                }
             
         self.config_lock = threading.Lock()
         
@@ -43,6 +45,7 @@ class StreamContext:
         self.last_update = None
         self.is_running = False
         self.stop_event = threading.Event()
+        self.log_history = [] # List of { "id": str, "timestamp": str, "detections": [...], "inference_time_ms": float }
         
         # Debounce/Tracking State
         self.tracker_objects = {} # dict of id -> { 'class_id': c, 'bbox': [], 'frames_present': int, 'frames_missing': int, 'logged': bool }
@@ -184,24 +187,22 @@ class StreamContext:
                     label = self.model.names[c]
                     
                     # Check Config for Visibility & Color
-                    is_visible = True
-                    color_hex = "#FF0000" if label.lower() != "ok" else "#00FF00"
+                    is_visible = False
+                    is_defect = False
+                    color_hex = "#3b82f6" # Default to blue (neutral) instead of red
                     
                     with self.config_lock:
-                        if label in self.class_config:
-                            is_visible = self.class_config[label].get('visible', True)
-                            if 'color' in self.class_config[label]:
-                                color_hex = self.class_config[label]['color']
+                        # Direct lookup (case-insensitive because we normalized keys)
+                        cfg = self.class_config.get(label.lower())
+                        
+                        if cfg:
+                            is_visible = cfg.get('visible', False)
+                            is_defect = cfg.get('isDefect', False)
+                            if 'color' in cfg:
+                                color_hex = cfg['color']
                     
-                    # Skip if hidden
                     if not is_visible:
                         continue
-                    
-                    # Check for defect based on class config
-                    is_defect = False
-                    with self.config_lock:
-                        if label in self.class_config:
-                            is_defect = self.class_config[label].get('isDefect', False)
                     
                     if is_defect:
                         has_defects = True
@@ -213,7 +214,7 @@ class StreamContext:
                     
                     detections.append({
                         "classId": c,
-                        "className": label,
+                        "className": label.lower(),
                         "confidence": conf,
                         "boundingBox": {
                             "x": x1, 
@@ -274,8 +275,9 @@ class StreamContext:
                         obj_label = d["className"]
                         obj_is_defect = False
                         with self.config_lock:
-                            if obj_label in self.class_config:
-                                obj_is_defect = self.class_config[obj_label].get('isDefect', False)
+                            cfg = self.class_config.get(obj_label.lower())
+                            if cfg:
+                                obj_is_defect = cfg.get('isDefect', False)
                         
                         if obj_is_defect:
                             self.fail_count += 1
@@ -311,6 +313,26 @@ class StreamContext:
             # Prepare payload
             import uuid
             
+            # If we had new stable events, create a log record
+            if new_log_events:
+                log_record = {
+                    "id": str(uuid.uuid4()),
+                    "timestamp": datetime.now().isoformat(),
+                    "detections": [
+                        {
+                            "classId": d["classId"],
+                            "className": d["className"],
+                            "confidence": round(d["confidence"], 4),
+                            "boundingBox": d["boundingBox"],
+                            "color": d["color"]
+                        } for d in new_log_events
+                    ],
+                    "inference_time_ms": round(self.inference_ms, 2)
+                }
+                self.log_history.append(log_record)
+                if len(self.log_history) > 50:
+                    self.log_history.pop(0)
+
             # Use only NEW stable events for the log count payload.
             # However, for live drawing/realtime count, we still want ALL detections.
             # We will separate "realtime_detections" and "log_events"
@@ -421,8 +443,8 @@ class StreamContext:
             if t_sleep > 0:
                 time.sleep(t_sleep)
 
-            # Update global stats
-            stream_manager.update_stats(len(detections) > 0)
+            # Update global stats (at end of loop)
+            # stream_manager.update_stats(len(detections) > 0) # Removed redundant frame-level increment
                 
         print(f"🛑 [Stream {self.camera_id}] Inference stopped")
 
@@ -505,10 +527,7 @@ class StreamManager:
             # Create new stream
             stream = StreamContext(
                 camera_id, model_id, model_path, connection_string,
-                confidence=kwargs.get('confidence', 0.5),
-                iou=kwargs.get('iou', 0.45),
-                fps=kwargs.get('fps', 10),
-                device=kwargs.get('device', 'auto')
+                **kwargs
             )
             self.streams[key] = stream
             stream.start()
@@ -565,9 +584,10 @@ class StreamManager:
                 # Merge new config with existing class config
                 # Config format: { 'class_name': { 'visible': bool, 'color': '#HEX' } }
                 for class_name, settings in config.items():
-                    if class_name not in stream.class_config:
-                        stream.class_config[class_name] = {}
-                    stream.class_config[class_name].update(settings)
+                    name_key = class_name.lower()
+                    if name_key not in stream.class_config:
+                        stream.class_config[name_key] = {}
+                    stream.class_config[name_key].update(settings)
             print(f"⚙️ [Stream {camera_id}] Updated config: {config}")
             return True
         return False

@@ -20,7 +20,7 @@ import PlusIcon from "@/components/icons/plus";
 interface ModelUploadDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onUpload: (data: { file: File; name: string }) => void;
+  onUpload: (data: { file: File; name: string; classes: ModelClass[] }) => Promise<void>;
 }
 
 const defaultColors = [
@@ -47,6 +47,8 @@ export function ModelUploadDialog({
   ]);
   const [newClassName, setNewClassName] = useState("");
   const [isDragOver, setIsDragOver] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleFileSelect = (file: File | null) => {
     if (file) {
@@ -80,15 +82,29 @@ export function ModelUploadDialog({
     setClasses(classes.filter((c) => c.id !== id));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !selectedFile) return;
-    onUpload({ file: selectedFile, name: name.trim() });
-    // Reset form
-    setName("");
-    setFilename("");
-    setSelectedFile(null);
-    setClasses([{ id: 0, name: "OK", color: "#22c55e" }]);
+
+    setIsUploading(true);
+    setError(null);
+
+    try {
+      await onUpload({
+        file: selectedFile,
+        name: name.trim(),
+        classes: classes
+      });
+      // Reset form on success
+      setName("");
+      setFilename("");
+      setSelectedFile(null);
+      setClasses([{ id: 0, name: "OK", color: "#22c55e" }]);
+    } catch (err: any) {
+      setError(err.message || "Upload failed. Please try again.");
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   return (
@@ -103,11 +119,10 @@ export function ModelUploadDialog({
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* File Upload Zone */}
           <div
-            className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-colors ${
-              isDragOver
+            className={`relative border-2 border-dashed rounded-xl p-8 text-center transition-colors ${isDragOver
                 ? "border-primary bg-primary/5"
                 : "border-border hover:border-primary/50"
-            }`}
+              }`}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
@@ -136,8 +151,15 @@ export function ModelUploadDialog({
               accept=".onnx,.pt,.tflite"
               className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
               onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+              disabled={isUploading}
             />
           </div>
+
+          {error && (
+            <div className="p-3 text-sm bg-destructive/10 border border-destructive/20 text-destructive rounded-lg">
+              {error}
+            </div>
+          )}
 
           {/* Model Name */}
           <div className="space-y-2">
@@ -161,8 +183,8 @@ export function ModelUploadDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={!filename || !name.trim()}>
-              Upload Model
+            <Button type="submit" disabled={!filename || !name.trim() || isUploading}>
+              {isUploading ? "Uploading..." : "Upload Model"}
             </Button>
           </DialogFooter>
         </form>

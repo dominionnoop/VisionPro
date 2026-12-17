@@ -112,8 +112,9 @@ export function LiveMonitor({ cameras, models, initialResults }: LiveMonitorProp
     setStreamConfig((prev) => {
       const next: StreamClassConfig = {};
       for (const cls of selectedModel.classes || []) {
-        const prevClass = prev[cls.name];
-        next[cls.name] = {
+        const key = cls.name.toLowerCase();
+        const prevClass = prev[key];
+        next[key] = {
           visible: prevClass?.visible ?? false,
           color: prevClass?.color || cls.color || "#00ff00",
           isDefect: prevClass?.isDefect ?? false,
@@ -173,7 +174,7 @@ export function LiveMonitor({ cameras, models, initialResults }: LiveMonitorProp
 
   const selectedVisibleClasses = useMemo(() => {
     if (!selectedModel) return [] as Model["classes"];
-    return (selectedModel.classes || []).filter((cls) => streamConfig[cls.name]?.visible ?? false);
+    return (selectedModel.classes || []).filter((cls) => streamConfig[cls.name.toLowerCase()]?.visible ?? false);
   }, [selectedModel, streamConfig]);
 
   const computedStreamUrl = useMemo(() => {
@@ -238,17 +239,30 @@ export function LiveMonitor({ cameras, models, initialResults }: LiveMonitorProp
           setStreamConfig(json.data.config);
         }
 
-        if (logEvents.length > 0) {
-          const newResult: InferenceResult = {
-            id: `result-${Date.now()}`,
-            timestamp: ts,
-            cameraId: json.camera_id,
-            modelId: json.model_id,
-            imageUrl: streamUrl || "",
-            detections: logEvents, // Only save new stable events to the history log
-            processingTime,
-          };
-          setResults((prev) => [newResult, ...prev].slice(0, 50));
+        const history = (json.data.log_history || []) as any[];
+        if (history.length > 0) {
+          setResults((prev) => {
+            const existingIds = new Set(prev.map((r) => r.id));
+            const newItems: InferenceResult[] = [];
+
+            for (const item of history) {
+              if (!existingIds.has(item.id)) {
+                newItems.push({
+                  id: item.id,
+                  timestamp: item.timestamp,
+                  cameraId: json.camera_id,
+                  modelId: json.model_id,
+                  imageUrl: streamUrl || "",
+                  detections: item.detections,
+                  processingTime: item.inference_time_ms,
+                });
+              }
+            }
+
+            if (newItems.length === 0) return prev;
+            // Prepend new items in reverse chronological order (newest first)
+            return [...[...newItems].reverse(), ...prev].slice(0, 50);
+          });
         }
 
         // Update counts and stats from Backend (Persistent Source of Truth)
@@ -575,7 +589,7 @@ export function LiveMonitor({ cameras, models, initialResults }: LiveMonitorProp
                                       e.stopPropagation();
                                       updateStreamConfig({
                                         ...streamConfig,
-                                        [cls.name]: { ...cfg, isDefect: !cfg.isDefect },
+                                        [cls.name.toLowerCase()]: { ...cfg, isDefect: !cfg.isDefect },
                                       });
                                       isDraggingConfig.current = false;
                                     }}
@@ -598,7 +612,7 @@ export function LiveMonitor({ cameras, models, initialResults }: LiveMonitorProp
                   <p className="text-[11px] text-muted-foreground">Selected classes & color</p>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     {selectedVisibleClasses.map((cls) => {
-                      const cfg = streamConfig[cls.name] || {
+                      const cfg = streamConfig[cls.name.toLowerCase()] || {
                         visible: true,
                         color: cls.color || "#00ff00",
                       };
@@ -625,7 +639,7 @@ export function LiveMonitor({ cameras, models, initialResults }: LiveMonitorProp
                             onChange={(e) => {
                               updateStreamConfig({
                                 ...streamConfig,
-                                [cls.name]: { ...cfg, color: e.target.value },
+                                [cls.name.toLowerCase()]: { ...cfg, color: e.target.value },
                               });
                             }}
                             className="h-7 w-9 rounded border border-border/60 bg-background p-0 cursor-pointer"
@@ -698,7 +712,7 @@ export function LiveMonitor({ cameras, models, initialResults }: LiveMonitorProp
             <CardContent>
               <div className="space-y-2 max-h-[400px] overflow-y-auto">
                 {results.slice(0, 20).map((result) => {
-                  const hasDefect = result.detections.some((d) => d.classId !== 0);
+                  const hasDefect = result.detections.some((d) => streamConfig[d.className.toLowerCase()]?.isDefect ?? false);
                   return (
                     <div
                       key={result.id}

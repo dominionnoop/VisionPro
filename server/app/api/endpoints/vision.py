@@ -660,10 +660,12 @@ async def upload_model(
     name: str = Form(...),
     model_type: str = Form(...),
     description: Optional[str] = Form(None),
+    classes: Optional[str] = Form(None),
     confidence: Optional[float] = Form(0.5),
     db: AsyncSession = Depends(get_db)
 ):
     """Upload a new model file."""
+    print(f"DEBUG: Starting upload for model: {name}, type: {model_type}, file: {file.filename}")
     
     # Validate file format
     if not validate_file_format(file.filename, model_type):
@@ -678,9 +680,21 @@ async def upload_model(
             file, model_type
         )
         
+        print(f"DEBUG: File saved to {file_path}, size: {file_size}")
+        
         # Get file extension
         import os
         file_format = os.path.splitext(file.filename)[1]
+        
+        # Parse classes if provided
+        import json
+        parsed_classes = []
+        if classes:
+            try:
+                parsed_classes = json.loads(classes)
+                print(f"DEBUG: Parsed {len(parsed_classes)} classes from form data")
+            except Exception as e:
+                print(f"DEBUG: Error parsing classes JSON: {e}")
         
         # Create database record
         model_id = f"model-{uuid.uuid4().hex[:8]}"
@@ -694,6 +708,7 @@ async def upload_model(
             file_size=file_size,
             file_format=file_format,
             confidence=confidence,
+            classes=parsed_classes,
             status='ready'
         )
         
@@ -713,6 +728,9 @@ async def upload_model(
         }
         
     except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"DEBUG: Upload failed with error: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.delete("/models/{model_id}")
@@ -1368,6 +1386,7 @@ async def get_specific_stream_results(camera_id: str, model_id: str):
             "data": {
                 "detections": stream.latest_detections,
                 "log_events": getattr(stream, 'latest_log_events', []),
+                "log_history": getattr(stream, 'log_history', []),
                 "inference_time_ms": stream.inference_ms,
                 "fps": stream.fps_tracker,
                 "timestamp": stream.last_update.isoformat() if stream.last_update else None,
@@ -1415,6 +1434,7 @@ async def get_raw_inference_results():
         return []
 
 
+@router.post("/inference/live/stop/{camera_id}/{model_id}")
 async def stop_inference_stream(camera_id: str, model_id: str):
     """
     Stop an active inference stream.

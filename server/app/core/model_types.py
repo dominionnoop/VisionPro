@@ -7,7 +7,7 @@ MODEL_TYPES = {
     'yolov8': {
         'name': 'YOLOv8',
         'description': 'Ultralytics YOLOv8 - Latest YOLO version',
-        'formats': ['.pt', '.onnx', '.engine'],
+        'formats': ['.pt', '.onnx', '.engine', '.tflite'],
         'framework': 'ultralytics',
         'color': '#00D4FF',  # For UI badges
     },
